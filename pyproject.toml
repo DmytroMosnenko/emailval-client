@@ -1,0 +1,54 @@
+[build-system]
+requires      = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name        = "emailval-client"
+version     = "1.0.0"
+description = "Python client for emailval.net — email validation API ($0.0008/email)"
+readme      = "README.md"
+license     = { text = "MIT" }
+requires-python = ">=3.10"
+
+authors = [
+    { name = "Dmytro Mosnenko" }
+]
+
+keywords = [
+    "email", "validation", "verification", "deliverability",
+    "email-validation", "email-verification", "smtp", "mx",
+    "disposable-email", "email-api",
+]
+
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Communications :: Email",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+    "Typing :: Typed",
+]
+
+dependencies = [
+    "httpx>=0.24.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "pytest-asyncio>=0.23",
+    "respx>=0.21",
+]
+
+[project.urls]
+Homepage      = "https://emailval.net"
+Documentation = "https://emailval.net/#api"
+Repository    = "https://github.com/DmytroMosnenko/emailval-client"
+"Bug Tracker" = "https://github.com/DmytroMosnenko/emailval-client/issues"
+
+[tool.setuptools.packages.find]
+include = ["emailval*"]
