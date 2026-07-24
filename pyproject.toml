@@ -34,13 +34,13 @@ classifiers = [
 ]
 
 dependencies = [
-    "httpx>=0.24.0",
+    "httpx>=0.25.0",
 ]
 
 [project.optional-dependencies]
 dev = [
-    "pytest>=8.0",
-    "pytest-asyncio>=0.23",
+    "pytest>=8.2,<9",
+    "pytest-asyncio>=0.24",
     "respx>=0.21",
 ]
 
