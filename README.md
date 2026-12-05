@@ -43,6 +43,41 @@ Get your API key at [emailval.net](https://emailval.net) — self-serve, no sale
 
 ---
 
+## Instant vs Async
+
+There are two ways to validate. Pick by list size:
+
+| | **Instant** — `validate()` | **Async job** — `validate_job()` / `create_job()` |
+|---|---|---|
+| Best for | Sign-up forms and small batches, **about 30 emails or fewer** | **Lists — async jobs are recommended** |
+| Answer | In the same request, even if every address is at a slow provider | Poll, wait, or get a signed webhook when the job finishes |
+| Size | up to 500 per request (`validate()` splits bigger lists for you) | up to 10,000 emails per job |
+| Slow providers (qq.com, 163.com, …) | Emails not answered within the 30 s server deadline come back unresolved | No request timeout: throttled addresses are retried with back-off |
+| Endpoint | `POST /v1/validate` | `POST /v1/jobs` |
+
+Instant:
+
+```python
+from emailval import EmailValidator
+
+ev = EmailValidator(api_key="your_api_key")
+results = ev.validate(["user@company.com", "test@mailinator.com"])
+```
+
+Async job (a list of any size up to 10,000 — blocks until done):
+
+```python
+results = ev.validate_job(your_list)          # same EmailResult objects, same order as the input
+```
+
+**Billing:** only emails that got an answer are billed. An address that is malformed, or whose domain
+does not exist / has no mail servers, *is* an answer ("undeliverable") and is billed. Emails the mail
+server did not answer (`smtp_result` `inconclusive_timeout` / `inconclusive_error`, or an `error`)
+are free and counted in `unresolved`. `inconclusive_provider_blocked` (Outlook, Yahoo, …) is billed —
+the other layers still answered.
+
+---
+
 ## Five-layer validation pipeline
 
 Every email passes through five layers:
@@ -112,14 +147,85 @@ for r in results:
     print(f"  smtp_result:   {r.smtp_result}")
 ```
 
-### Large lists (auto-batched)
+### Lists: use an async job
 
-Lists of any size are split into batches of 500 automatically:
+`validate()` still accepts a list of any size (it is split into batches of 500), but for lists an
+async job is the better tool — it has no request timeout and keeps retrying providers that throttle:
 
 ```python
 ev = EmailValidator(api_key="your_api_key")
-results = ev.validate(your_million_email_list)  # sends 2000 API calls
+results = ev.validate_job(your_list)            # up to 10,000 emails per job
+
+# show progress while waiting
+results = ev.validate_job(your_list, on_progress=lambda s: print(f"{s.processed}/{s.total}"))
 ```
+
+Lists longer than 10,000: split them yourself, e.g. `for chunk in chunks(big, 10_000): ev.validate_job(chunk)`
+(at most 3 unfinished jobs per customer at a time).
+
+### Finish unresolved emails automatically
+
+If you use the instant endpoint, some emails may come back *unresolved* — the mail server did not
+answer in time. They are free, and `result.is_unresolved` is `True` for them (note: they can still
+have `is_valid == True`, e.g. score 60). Let the client finish them:
+
+```python
+results = ev.validate(emails, finish_unresolved=True)
+# or for every call:  EmailValidator(api_key=..., finish_unresolved=True)
+```
+
+The unresolved emails are re-submitted as **one async job** (only those — you are not charged twice)
+and the answers are merged back **in the original order**. This blocks until the job is done (default
+limit `job_timeout=1800` seconds). If the job can't be created or finished (3 unfinished jobs already,
+trial credits too low, timeout), an `EmailvalWarning` is issued and the inconclusive results are returned
+as they are. It is off by default so that `validate()` keeps returning quickly.
+
+### Async jobs step by step
+
+```python
+job = ev.create_job(emails, webhook_url="https://example.com/hooks/emailval")   # webhook_url optional
+print(job.job_id, job.webhook_signing_secret)   # secret is shown ONCE — store it
+
+status = ev.get_job(job)                         # queued | running | completed | failed
+print(status.processed, status.total, status.unresolved, status.billed)
+
+ev.wait_for_job(job, timeout=3600)               # polls every 2 s; raises JobTimeoutError / JobFailedError
+
+for r in ev.iter_job_results(job):               # pages of 1000, in submission order
+    ...
+results = ev.job_results(job)                    # or everything as a list
+
+ev.delete_job(job)                               # erase addresses + results now (else deleted 24 h after finish)
+```
+
+Results are kept for 24 hours after the job finishes and are available while the job is still running.
+Each job accepts up to 10,000 emails; at most 3 unfinished jobs per customer (`TooManyJobsError`);
+a free-trial key needs enough credits for the whole job (`InsufficientCreditsError`).
+`skip_smtp=True` works for jobs too. Every method above also exists on `AsyncEmailValidator` as a coroutine
+(`async for r in ev.iter_job_results(job)`).
+
+### Webhooks
+
+Give `create_job(..., webhook_url=...)` an `https` URL (port 443 or 1024–65535, public address) and the
+service POSTs to it when the job finishes (`job.completed` or `job.failed`). The body has **no email
+addresses**, only counts and where to fetch the results. Verify the signature against the **raw** body:
+
+```python
+from emailval import verify_webhook
+
+@app.post("/hooks/emailval")                                   # FastAPI example
+async def hook(request: Request):
+    raw = await request.body()                                 # raw bytes, not re-serialised JSON
+    if not verify_webhook(SIGNING_SECRET, raw, request.headers.get("X-EmailVal-Signature")):
+        raise HTTPException(status_code=400)
+    event = json.loads(raw)       # {"event": "job.completed", "job_id": "job_…", "billed": 1998, "unresolved": 2, …}
+    results = ev.job_results(event["job_id"])
+    return {"ok": True}
+```
+
+`verify_webhook(secret, raw_body, header, tolerance=300)` returns `True` / `False` (never raises) and rejects
+timestamps older than 5 minutes. Any `2xx` response counts as delivered; failures are retried 3 more times
+(after 30 s, 5 min and 30 min). Polling always works, whatever happens to the webhook.
 
 ### Batch response with metadata
 
@@ -129,6 +235,7 @@ print(resp.processed)     # 500
 print(resp.valid_count)   # e.g. 412
 print(resp.invalid_count) # e.g. 88
 print(resp.duration_ms)   # e.g. 1243
+print(resp.unresolved)    # emails the mail server did not answer in time (not billed)
 
 # Filter helpers
 valid   = resp.valid()    # list[EmailResult] with score >= 60
@@ -198,46 +305,67 @@ except APIError as e:
     print(f"API error {e.status_code}: {e}")
 ```
 
+Job-related exceptions (all subclasses of `EmailvalError`):
+
+| Exception | When |
+|-----------|------|
+| `TooManyJobsError` (also a `RateLimitError`) | 3 unfinished jobs already (HTTP 429) |
+| `InsufficientCreditsError` (an `APIError`) | free-trial credits don't cover the whole job (402) |
+| `InvalidRequestError` | empty / oversized list, bad `webhook_url` (422) |
+| `JobNotFoundError` (an `APIError`) | unknown job id, deleted, or results expired (404) |
+| `JobNotFinishedError` (an `APIError`) | `delete_job` on a job that is still running (409) |
+| `JobFailedError` | the job ended as `failed` (`.status` has the details) |
+| `JobTimeoutError` | `wait_for_job(timeout=...)` expired — the job keeps running on the server |
+
 ---
 
-## Benchmark
+## How long does it take?
 
-Validating 10,000 emails with SMTP (layers 1–5):
+Layers 1–3 (syntax, MX, disposable) are near-instant. SMTP verification depends on the receiving mail
+server, and some providers throttle it deliberately — checking 300 made-up qq.com mailboxes takes about
+3 minutes because the provider paces its refusals. That is why lists belong in an async job: a job has
+no request timeout and retries throttled addresses (up to 30 minutes per 200-address chunk) instead of
+returning them as unknown. Mixed lists are affected less than single-provider lists because providers are
+probed in parallel.
 
-```
-Total:      ~45 seconds  (20 concurrent batches of 500)
-Cost:       $8.00
-ZeroBounce: $80.00 for the same list
-```
-
-Validating 10,000 emails without SMTP (layers 1–3, `skip_smtp=True`):
-
-```
-Total:      ~3 seconds
-Cost:       $8.00  (same price — charged per email regardless)
-```
+`skip_smtp=True` (layers 1–3 only) is instant either way.
 
 ---
 
 ## API reference
 
-### `EmailValidator(api_key, base_url, timeout, skip_smtp)`
+### `EmailValidator(api_key, base_url, timeout, skip_smtp, finish_unresolved)`
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `api_key` | `str` | required | Your emailval API key |
 | `base_url` | `str` | `https://api.emailval.net` | Override for testing |
-| `timeout` | `float` | `60.0` | Request timeout in seconds |
+| `timeout` | `float` | `90.0` | HTTP request timeout in seconds (the server gives up on a slow mail server after 30 s) |
 | `skip_smtp` | `bool` | `False` | Skip layers 4–5 globally |
+| `finish_unresolved` | `bool` | `False` | Default for `validate(finish_unresolved=...)` |
 
-### `ev.validate(emails, *, skip_smtp=None) → list[EmailResult]`
+`AsyncEmailValidator` takes the same parameters; all its methods are coroutines
+(`iter_job_results` is an async generator).
 
-Validate any number of emails. Large lists are split automatically.
+### Instant
 
-### `ev.validate_batch(emails, *, skip_smtp=None) → ValidationResponse`
+| Method | Returns | Notes |
+|--------|---------|-------|
+| `validate(emails, *, skip_smtp=None, finish_unresolved=None, job_timeout=1800, poll_interval=2)` | `list[EmailResult]` | Sign-up forms and small batches (about 30 emails or fewer). Any size accepted (split into 500s). |
+| `validate_batch(emails, *, skip_smtp=None)` | `ValidationResponse` | Up to 500; includes metadata. Raises `BatchTooLargeError` above 500. |
 
-Validate up to 500 emails. Returns metadata (duration, counts). Raises
-`BatchTooLargeError` for lists > 500.
+### Async jobs
+
+| Method | Returns | Notes |
+|--------|---------|-------|
+| `create_job(emails, *, skip_smtp=None, webhook_url=None)` | `Job` | Up to 10,000 emails. `job.webhook_signing_secret` is shown once. |
+| `get_job(job)` | `JobStatus` | `job` is a `Job` or a job id string. |
+| `wait_for_job(job, *, timeout=None, poll_interval=2, on_progress=None)` | `JobStatus` | Raises `JobFailedError` / `JobTimeoutError`. |
+| `iter_job_results(job, *, page_size=1000)` | iterator of `EmailResult` | Submission order. |
+| `job_results(job)` | `list[EmailResult]` | |
+| `delete_job(job)` | `None` | Only for finished jobs. |
+| `validate_job(emails, *, skip_smtp=None, timeout=None, poll_interval=2, on_progress=None, delete_after=True)` | `list[EmailResult]` | create + wait + results + delete. |
+| `verify_webhook(secret, raw_body, header, *, tolerance=300)` | `bool` | Module-level function: `from emailval import verify_webhook`. |
 
 ### `EmailResult` fields
 
@@ -252,6 +380,11 @@ Validate up to 500 emails. Returns metadata (duration, counts). Raises
 | `is_catch_all` | `bool \| None` | Domain accepts all addresses |
 | `smtp_result` | `str \| None` | `accepted`, `rejected`, `inconclusive_*`, `skipped` |
 | `error` | `str \| None` | Processing error if any |
+| `status` | `str \| None` | `deliverable`, `undeliverable`, `risky` (catch-all / disposable) or `unknown` |
+| `mx_tls_valid` | `bool \| None` | `False` if the MX has a self-signed / invalid TLS certificate |
+| `is_unresolved` | `bool` | The mail server did not answer (timeout / error). Not billed; re-check via a job. |
+
+Fields the client doesn't know yet are ignored, so new API fields never break old client versions.
 
 ---
 

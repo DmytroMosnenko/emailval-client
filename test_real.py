@@ -77,6 +77,33 @@ def test_skip_smtp():
     print("  skip_smtp passed ✓")
 
 
+def test_job():
+    print("\n── Async job (POST /v1/jobs) ───────────────────────────────")
+    ev = EmailValidator(api_key=API_KEY)
+    emails = ["valid@gmail.com", "test@mailinator.com", "notanemail", "user@nonexistent-xyz99.com"]
+
+    job = ev.create_job(emails)
+    print(f"  created {job.job_id}  total={job.total}")
+    status = ev.wait_for_job(job, timeout=300, poll_interval=1,
+                             on_progress=lambda s: print(f"    {s.status} {s.processed}/{s.total}"))
+    results = ev.job_results(job)
+    print(f"  completed: billed={status.billed} unresolved={status.unresolved}")
+
+    assert [r.email for r in results] == emails            # submission order
+    assert results[2].score == 0 and results[2].is_unresolved is False
+    ev.delete_job(job)
+    print("  Async job passed ✓")
+
+
+def test_finish_unresolved():
+    print("\n── validate(finish_unresolved=True) ────────────────────────")
+    ev = EmailValidator(api_key=API_KEY)
+    emails = ["valid@gmail.com", "test@mailinator.com", "notanemail"]
+    results = ev.validate(emails, finish_unresolved=True)
+    assert [r.email for r in results] == emails
+    print("  finish_unresolved passed ✓")
+
+
 async def test_async():
     print("\n── Async client ────────────────────────────────────────────")
     async with AsyncEmailValidator(api_key=API_KEY) as ev:
@@ -107,6 +134,8 @@ if __name__ == "__main__":
     test_batch_metadata()
     test_skip_smtp()
     test_context_manager()
+    test_job()
+    test_finish_unresolved()
     asyncio.run(test_async())
     test_large_batch()
 
