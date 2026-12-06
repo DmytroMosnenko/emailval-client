@@ -26,15 +26,13 @@ class EmailResult:
     @property
     def is_valid(self) -> bool:
         """
-        True if the email is likely deliverable (score >= 60).
+        True if the score is >= 60: the mailbox is confirmed (100), the check was inconclusive (75),
+        or the provider does not allow reliable mailbox checks (60 — Outlook / Yahoo / iCloud, ...).
+        Catch-all (40), disposable (20), rejected (10), no MX (5) and bad syntax (0) are not valid.
 
-        Score 60 is the threshold because Gmail, Outlook, and Yahoo
-        block SMTP verification — their addresses return 60 by design,
-        not because the address is invalid.
-
-        Note: an *unresolved* email (see :attr:`is_unresolved`) can also score 60.
-        Check ``is_unresolved`` if you need to tell "provider blocks verification"
-        from "the server did not answer in time".
+        Note: an *unresolved* email (see :attr:`is_unresolved`) scores 75, so it is ``is_valid`` too.
+        Check ``is_unresolved`` — or use :attr:`status` — if you need to tell "the mail server did not
+        answer" from "confirmed". For a finer verdict than a threshold, use ``status``.
         """
         return self.score >= 60
 

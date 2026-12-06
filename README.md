@@ -90,19 +90,48 @@ Every email passes through five layers:
 | 4 | Catch-all detection | ~200ms |
 | 5 | SMTP mailbox verification | ~300ms |
 
-Returns a **deliverability score from 0 to 100**:
+Returns a **deliverability score from 0 to 100**, a plain-language `status`, and the raw `smtp_result`.
+
+### Score guide
 
 | Score | Meaning |
 |-------|---------|
-| `100` | Valid syntax + MX + not disposable + not catch-all + SMTP confirmed |
-| `60`  | Valid, but provider blocks SMTP verification (Gmail, Outlook, Yahoo) |
-| `20`  | Disposable or catch-all domain |
-| `5`   | Valid syntax but no MX records |
+| `100` | Valid, mailbox confirmed |
+| `75`  | Inconclusive: timeout, server error or temporary refusal |
+| `60`  | Provider doesn't allow reliable mailbox checks (Outlook / Yahoo / iCloud) |
+| `40`  | Catch-all domain (mailbox can't be confirmed) |
+| `20`  | Disposable domain |
+| `10`  | Mailbox rejected by the mail server |
+| `5`   | No MX records |
 | `0`   | Invalid syntax |
 
-`result.is_valid` returns `True` for score ≥ 60 — this threshold covers Gmail
-and Outlook addresses, which always return 60 because those providers block
-SMTP verification by design.
+### `smtp_result`
+
+| Value | Meaning |
+|-------|---------|
+| `accepted` | Mailbox confirmed |
+| `rejected` | Server says the mailbox doesn't exist |
+| `inconclusive_provider_blocked` | Provider doesn't allow reliable checks |
+| `inconclusive_timeout` | Server didn't answer in time |
+| `inconclusive_error` | Connection error, temporary refusal or a refusal about our server's reputation |
+| `skipped` | `skip_smtp` was set |
+
+### `status`
+
+| Value | Meaning |
+|-------|---------|
+| `deliverable` | Mailbox confirmed |
+| `undeliverable` | Invalid syntax, no MX records or mailbox rejected |
+| `risky` | Catch-all or disposable domain |
+| `unknown` | Couldn't be checked (timeout, provider doesn't allow checks, `skip_smtp`) |
+
+`result.is_valid` is `True` for a score of **60 or more** — that is, confirmed (100), inconclusive (75) and
+"provider doesn't allow reliable checks" (60). Catch-all (40), disposable (20), rejected (10), no MX (5) and bad
+syntax (0) are not valid. If you need more than a threshold, use `result.status`.
+
+Some large providers (Microsoft Outlook/Hotmail, Yahoo, Apple iCloud, Proton, AOL) don't give a reliable
+per-mailbox answer to SMTP-level checks, so they return `inconclusive_provider_blocked` and the score is capped at 60
+(lower if the domain is also catch-all). Gmail addresses are checked directly against Google's servers like any other domain.
 
 ---
 
@@ -167,7 +196,7 @@ Lists longer than 10,000: split them yourself, e.g. `for chunk in chunks(big, 10
 
 If you use the instant endpoint, some emails may come back *unresolved* — the mail server did not
 answer in time. They are free, and `result.is_unresolved` is `True` for them (note: they can still
-have `is_valid == True`, e.g. score 60). Let the client finish them:
+have `is_valid == True`, because an inconclusive answer scores 75). Let the client finish them:
 
 ```python
 results = ev.validate(emails, finish_unresolved=True)
@@ -373,14 +402,14 @@ probed in parallel.
 |-------|------|-------------|
 | `email` | `str` | The input email address |
 | `score` | `int` | Deliverability score 0–100 |
-| `is_valid` | `bool` | `score >= 60` |
+| `is_valid` | `bool` | `score >= 60` (see the score guide above) |
 | `valid_syntax` | `bool` | Passes RFC syntax check |
 | `has_mx` | `bool \| None` | Domain has MX records |
 | `is_disposable` | `bool \| None` | Known disposable provider |
 | `is_catch_all` | `bool \| None` | Domain accepts all addresses |
-| `smtp_result` | `str \| None` | `accepted`, `rejected`, `inconclusive_*`, `skipped` |
+| `smtp_result` | `str \| None` | `accepted`, `rejected`, `inconclusive_provider_blocked`, `inconclusive_timeout`, `inconclusive_error`, `skipped` |
 | `error` | `str \| None` | Processing error if any |
-| `status` | `str \| None` | `deliverable`, `undeliverable`, `risky` (catch-all / disposable) or `unknown` |
+| `status` | `str \| None` | `deliverable`, `undeliverable`, `risky` or `unknown` (see above) |
 | `mx_tls_valid` | `bool \| None` | `False` if the MX has a self-signed / invalid TLS certificate |
 | `is_unresolved` | `bool` | The mail server did not answer (timeout / error). Not billed; re-check via a job. |
 

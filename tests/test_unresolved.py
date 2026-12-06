@@ -21,7 +21,7 @@ def _result(email: str, score: int = 100, smtp: str = "accepted", **extra) -> di
     }
 
 def _unresolved(email: str) -> dict:
-    return _result(email, score=60, smtp="inconclusive_timeout", status="unknown")
+    return _result(email, score=75, smtp="inconclusive_timeout", status="unknown")
 
 def _validate_response(results: list[dict], unresolved: int = 0) -> dict:
     return {"results": results, "meta": {

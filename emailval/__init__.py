@@ -33,10 +33,10 @@ from .exceptions import (
     RateLimitError,
     TooManyJobsError,
 )
+from ._version import __version__
 from .models import EmailResult, Job, JobStatus, ValidationResponse
 from .webhooks import verify_webhook
 
-__version__ = "1.1.0"
 __all__ = [
     "EmailValidator",
     "AsyncEmailValidator",

@@ -8,6 +8,7 @@ from urllib.parse import quote
 
 import httpx
 
+from ._version import __version__
 from .exceptions import (
     APIError,
     AuthenticationError,
@@ -26,6 +27,8 @@ from .exceptions import (
 from .models import EmailResult, Job, JobStatus, ValidationResponse
 
 _DEFAULT_BASE_URL = "https://api.emailval.net"
+# Identifies this library (and its version) in the server's logs instead of the generic "python-httpx/x.y".
+_USER_AGENT       = f"emailval-client/{__version__} python-httpx/{httpx.__version__}"
 _MAX_BATCH_SIZE   = 500           # /v1/validate
 _JOB_MAX_EMAILS   = 10_000        # POST /v1/jobs
 _RESULTS_PAGE     = 1000          # GET /v1/jobs/{id}/results (limit 1-1000)
@@ -159,7 +162,7 @@ class EmailValidator:
         self._skip_smtp = skip_smtp
         self._finish_unresolved = finish_unresolved
         self._client    = httpx.Client(
-            headers={"Authorization": f"Bearer {api_key}"},
+            headers={"Authorization": f"Bearer {api_key}", "User-Agent": _USER_AGENT},
             timeout=timeout,
         )
 
@@ -450,7 +453,7 @@ class AsyncEmailValidator:
         self._skip_smtp = skip_smtp
         self._finish_unresolved = finish_unresolved
         self._client    = httpx.AsyncClient(
-            headers={"Authorization": f"Bearer {api_key}"},
+            headers={"Authorization": f"Bearer {api_key}", "User-Agent": _USER_AGENT},
             timeout=timeout,
         )
 
